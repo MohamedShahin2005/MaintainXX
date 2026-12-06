@@ -1,44 +1,23 @@
-
 import hashlib
 import json
 from datetime import datetime
-from pathlib import Path
 
+import altair as alt
 import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-import altair as alt
 
+from common import (
+    BASE_DIR, DATA_PATH, FEATURE_COLUMNS, METADATA_PATH, METRICS_PATH,
+    MODEL_FILES, cleaning,
+)
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_PATH = BASE_DIR / "industrial_calorimetric_predictive_maintenance_dataset.csv"
-if not DATA_PATH.exists():
-    DATA_PATH = BASE_DIR.parent / "NTI" / DATA_PATH.name
-METRICS_PATH = BASE_DIR / "metrics.json"
-METADATA_PATH = BASE_DIR / "metadata.json"
-LOGO_PATH = BASE_DIR / "maintainx_logo.svg"
-EXACT_LOGO_PATH = BASE_DIR / "Screenshot 2026-09-17 030845.png"
+LOGO_PATH = BASE_DIR / "logo.png"
 
-FEATURE_COLUMNS = [
-    "ambient_temperature_c", "ambient_humidity_pct", "dsc_heat_flow_mw",
-    "sample_temperature_c", "reference_temperature_c", "thermal_gradient_c",
-    "heating_rate_c_min", "cooling_rate_c_min", "infrared_mean_temp_c",
-    "infrared_max_temp_c", "thermal_hotspot_area_pct",
-    "phase_transition_onset_c", "phase_transition_peak_c",
-    "transition_enthalpy_j_g", "heat_dissipation_rate_w", "sensor_voltage_v",
-    "sensor_current_ma", "vibration_level_mm_s", "mqtt_latency_ms",
-    "packet_loss_pct", "edge_cpu_usage_pct", "rolling_noise_index",
-]
-
-LABELS = {0: "Normal", 1: "Warning", 2: "Critical"}
+# The fault-state model only separates the two kinds of problem (0 / 1).
+FAULT_LABELS = {0: "Warning", 1: "Critical"}
 STATE_ORDER = ["Normal", "Warning", "Critical"]
-MODEL_FILES = {
-    "maintenance": "maintenance_model.pkl",
-    "anomaly": "anomaly_model.pkl",
-    "fault_state": "fault_state_model.pkl",
-    "rul": "remaining_useful_life_h.pkl",
-}
 
 NAV_ITEMS = [
     ("dashboard", "Dashboard"),
@@ -48,8 +27,11 @@ NAV_ITEMS = [
     ("reports", "Reports"),
 ]
 
-PAGE_ICON = EXACT_LOGO_PATH if EXACT_LOGO_PATH.exists() else LOGO_PATH
-st.set_page_config(page_title="MaintainX", page_icon=str(PAGE_ICON), layout="wide")
+st.set_page_config(
+    page_title="MaintainX",
+    page_icon=str(LOGO_PATH) if LOGO_PATH.exists() else None,
+    layout="wide",
+)
 
 # ---------------------------------------------------------------------------
 # Style: dark instrumentation-panel theme, teal/cyan accents, calorimetry-inspired
@@ -99,11 +81,6 @@ st.markdown(
     .panel-title { font-family:'Barlow Condensed', sans-serif; font-size:1.15rem; font-weight:600; color:var(--ink); margin-bottom:.1rem; }
     .panel-sub { color:var(--faint); font-size:.8rem; margin-bottom:.7rem; }
 
-    .status-pill { display:inline-block; padding:.15rem .65rem; border-radius:999px; font-size:.72rem; font-weight:700; letter-spacing:.05em; }
-    .pill-normal { background:rgba(61,220,151,.15); color:var(--green); border:1px solid rgba(61,220,151,.35); }
-    .pill-warning { background:rgba(255,182,72,.15); color:var(--amber); border:1px solid rgba(255,182,72,.35); }
-    .pill-critical { background:rgba(255,93,108,.15); color:var(--red); border:1px solid rgba(255,93,108,.35); }
-
     div.stButton > button[kind="primary"] { background:#1686df; border:0; border-radius:7px; font-weight:700; }
     div.stButton > button[kind="primary"]:hover { background:#35a8ff; }
 
@@ -123,26 +100,27 @@ st.markdown(
 # ---------------------------------------------------------------------------
 @st.cache_data
 def load_reference_data():
+    """The training dataset (sensor columns only): used for slider ranges and analytics."""
     if not DATA_PATH.exists():
         return pd.DataFrame(columns=FEATURE_COLUMNS)
-    frame = pd.read_csv(DATA_PATH)
-    frame = cleaning(frame)
+    frame = cleaning(pd.read_csv(DATA_PATH))
     return frame[[c for c in FEATURE_COLUMNS if c in frame.columns]]
 
 
-def cleaning(df):
-    df = df.drop_duplicates()
-    df["ambient_temperature_c"] = df["ambient_temperature_c"].replace(
-        0, df["ambient_temperature_c"].median()
-    )
-    for col in df.columns:
-        if df[col].isnull().sum() == 0:
-            continue
-        if df[col].dtype == 'object':
-            df[col] = df[col].fillna(df[col].mode()[0])
-        else:
-            df[col] = df[col].fillna(df[col].median())
-    return df
+@st.cache_data
+def load_examples():
+    """One typical machine per fault state from the dataset, for the example buttons."""
+    if not DATA_PATH.exists():
+        return {}
+    frame = cleaning(pd.read_csv(DATA_PATH))
+    if missing_columns(frame) or not {"fault_state", "anomaly_score"} <= set(frame.columns):
+        return {}
+    examples = {}
+    for state in STATE_ORDER:
+        rows = frame[frame["fault_state"] == state].sort_values("anomaly_score")
+        if len(rows):
+            examples[state] = rows.iloc[len(rows) // 2][FEATURE_COLUMNS].astype(float).to_dict()
+    return examples
 
 
 @st.cache_resource
@@ -173,47 +151,49 @@ def missing_columns(frame):
 
 
 def numeric_frame(frame):
+    """The 22 sensor columns as numbers (bad or infinite values become NaN)."""
     missing = missing_columns(frame)
     if missing:
         raise ValueError("Missing required columns: " + ", ".join(missing))
-    values = frame[FEATURE_COLUMNS].copy()
-    for column in FEATURE_COLUMNS:
-        values[column] = pd.to_numeric(values[column], errors="coerce")
-    return values
+    values = frame[FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce")
+    return values.replace([np.inf, -np.inf], np.nan)
+
+
+def out_of_range_mask(values, reference):
+    """True where a reading is outside the range seen in the training data."""
+    if reference.empty:
+        return pd.DataFrame(False, index=values.index, columns=FEATURE_COLUMNS)
+    return (values < reference[FEATURE_COLUMNS].min()) | (values > reference[FEATURE_COLUMNS].max())
 
 
 def predict(frame, models):
     values = numeric_frame(frame)
-    if values.isna().any().any():
-        bad = values.columns[values.isna().any()].tolist()
-        raise ValueError("These columns contain missing or non-numeric values: " + ", ".join(bad))
+    bad = values.isna()
+    if bad.any().any():
+        columns = ", ".join(values.columns[bad.any()])
+        message = f"Missing, non-numeric or infinite values in: {columns}"
+        if len(values) > 1:
+            rows = (np.flatnonzero(bad.any(axis=1)) + 1).tolist()
+            shown = ", ".join(str(row) for row in rows[:5]) + (" ..." if len(rows) > 5 else "")
+            message += f" (data row(s) {shown}, counting from 1; {len(rows)} row(s) affected)"
+        raise ValueError(message)
 
     maintenance = models["maintenance"].predict(values).astype(int)
     probability = models["maintenance"].predict_proba(values)[:, 1]
-    anomaly = models["anomaly"].predict(values)
+    anomaly = np.clip(models["anomaly"].predict(values), 0, 1)
     rul = np.clip(models["rul"].predict(values), 0, None)
 
-    # The downloaded fault-state classifier was fitted on the raw 22-column frame.
-    states = models["fault_state"].predict(values)
-    fault_labels = LABELS
-    model_classes = np.asarray(getattr(models["fault_state"], "classes_", []))
-    if np.array_equal(model_classes, np.array([0.0, 1.0])):
-        fault_labels = {0: "Warning", 1: "Critical"}
-    state_names = [fault_labels.get(int(value), "Normal") for value in states]
-    visible_states = [state if state in {"Warning", "Critical"} and flag else "Normal" for state, flag in zip(state_names, maintenance)]
+    # Warning / Critical only applies to machines that need maintenance.
+    problem = np.array([FAULT_LABELS[int(v)] for v in models["fault_state"].predict(values)])
+    fault_state = np.where(maintenance == 1, problem, "Normal")
 
     return pd.DataFrame({
         "maintenance_required": maintenance,
         "maintenance_probability": np.round(probability, 4),
         "anomaly_score": np.round(anomaly, 4),
-        "fault_state": visible_states,
+        "fault_state": fault_state,
         "remaining_useful_life_h": np.round(rul, 1),
     }, index=frame.index)
-
-
-def status_pill(label):
-    css = {"Normal": "pill-normal", "Warning": "pill-warning", "Critical": "pill-critical"}.get(label, "pill-normal")
-    return f'<span class="status-pill {css}">{label.upper()}</span>'
 
 
 def display_state_chart(state_counts):
@@ -226,7 +206,7 @@ def display_state_chart(state_counts):
         y=alt.Y("Machines:Q", title="Machines"),
         tooltip=[alt.Tooltip("State:N", title="State"), alt.Tooltip("Machines:Q", title="Machines")],
     )
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
 
 def add_prediction_history(kind, source, data):
@@ -255,54 +235,105 @@ def panel_end():
 # ---------------------------------------------------------------------------
 # Single machine diagnosis
 # ---------------------------------------------------------------------------
-def display_single_result(result, inputs):
+def display_single_result(result, inputs, reference, readings_changed):
     row = result.iloc[0]
     needs_maintenance = int(row["maintenance_required"]) == 1
     fault_state = row["fault_state"] or "Normal"
 
-    panel_start("Machine status", "Latest diagnosis for the entered sensor readings")
-    cards = st.columns(4 if needs_maintenance else 3)
+    panel_start("Machine status", "Diagnosis for the sensor readings you last submitted")
+    cards = st.columns(5 if needs_maintenance else 4)
     cards[0].metric("Maintenance", "REQUIRED" if needs_maintenance else "NOT REQUIRED")
     cards[1].metric("Maintenance probability", f"{float(row['maintenance_probability']):.1%}")
     cards[2].metric("Remaining useful life", f"{float(row['remaining_useful_life_h']):,.0f} h")
+    cards[3].metric("Anomaly score", f"{float(row['anomaly_score']):.3f}")
     if needs_maintenance:
-        cards[3].metric("Fault state", fault_state)
+        cards[4].metric("Fault state", fault_state)
         st.error("Action required: schedule maintenance for this machine.")
     else:
         st.success("This machine does not currently require maintenance.")
     panel_end()
 
-    with st.expander("Technical output"):
-        st.dataframe(result, use_container_width=True, hide_index=True)
+    if readings_changed:
+        st.info("You changed the readings after this diagnosis. Press 'Run machine diagnosis' to update it.")
 
-    st.session_state["last_single_result"] = result
-    history_row = pd.concat([inputs.reset_index(drop=True), result.reset_index(drop=True)], axis=1)
-    add_prediction_history("Single machine", "Manual sensor input", history_row)
+    outside = out_of_range_mask(numeric_frame(inputs), reference).iloc[0]
+    if outside.any():
+        names = ", ".join(name.replace("_", " ") for name in outside.index[outside])
+        st.warning(
+            "These readings are outside the range seen in the training data, "
+            f"so the prediction may be unreliable: {names}."
+        )
+
+    with st.expander("Technical output"):
+        st.dataframe(result, width="stretch", hide_index=True)
+
+
+def slider_bounds(reference, feature):
+    """(mean, slider minimum, slider maximum) for one sensor, based on the dataset."""
+    series = pd.Series(dtype=float)
+    if feature in reference:
+        series = pd.to_numeric(reference[feature], errors="coerce").dropna()
+    mean = float(series.mean()) if len(series) else 0.0
+    data_min = float(series.min()) if len(series) else mean - 1.0
+    data_max = float(series.max()) if len(series) else mean + 1.0
+    padding = max((data_max - data_min) * 0.25, abs(mean) * 0.1, 1.0)
+    minimum = data_min - padding
+    maximum = data_max + padding
+    if minimum == maximum:
+        minimum -= 1.0
+        maximum += 1.0
+    return mean, minimum, maximum
+
+
+def set_reading(feature, value, bounds):
+    """Put a value in both the text box and the slider of one sensor."""
+    _, minimum, maximum = bounds[feature]
+    st.session_state[f"{feature}_text"] = f"{value:.4f}"
+    st.session_state[f"{feature}_slider"] = min(max(value, minimum), maximum)
+
+
+def load_readings(values, bounds):
+    for feature in FEATURE_COLUMNS:
+        set_reading(feature, values[feature], bounds)
+
+
+def sync_text_from_slider(feature):
+    st.session_state[f"{feature}_text"] = f"{st.session_state[f'{feature}_slider']:.4f}"
+
+
+def sync_slider_from_text(feature, bounds):
+    try:
+        value = float(st.session_state[f"{feature}_text"])
+    except ValueError:
+        return
+    if not np.isfinite(value):  # "nan" / "inf": leave the slider alone, predict() reports it
+        return
+    _, minimum, maximum = bounds[feature]
+    st.session_state[f"{feature}_slider"] = min(max(value, minimum), maximum)
 
 
 def render_single(models, reference):
     st.markdown('<div class="section-label">Single machine</div>', unsafe_allow_html=True)
     st.subheader("Inspect one machine")
-    st.caption("Enter the 22 sensor readings. Values start at the reference dataset mean.")
+    st.caption("Enter the 22 sensor readings. Values start at the reference dataset mean; the buttons load typical machines from the dataset.")
     st.info("Maintenance probability is the model's estimated chance that this machine needs maintenance. It is not a guarantee.")
 
+    bounds = {feature: slider_bounds(reference, feature) for feature in FEATURE_COLUMNS}
+    examples = load_examples()
+
     panel_start("Sensor input", "Adjust readings, then run the diagnosis")
+    presets = {"Dataset averages": {feature: bounds[feature][0] for feature in FEATURE_COLUMNS}}
+    for state in STATE_ORDER:
+        if state in examples:
+            presets[f"Example: {state.lower()} machine"] = examples[state]
+    for column, (label, values) in zip(st.columns(len(presets)), presets.items()):
+        column.button(label, on_click=load_readings, args=(values, bounds), width="stretch")
+
     inputs = {}
     for start in range(0, len(FEATURE_COLUMNS), 3):
         columns = st.columns(3)
         for column, feature in zip(columns, FEATURE_COLUMNS[start:start + 3]):
-            series = pd.to_numeric(reference[feature], errors="coerce") if feature in reference else pd.Series([0.0])
-            series = series.dropna()
-            mean = float(series.mean()) if len(series) else 0.0
-            data_min = float(series.min()) if len(series) else mean - 1.0
-            data_max = float(series.max()) if len(series) else mean + 1.0
-            data_span = data_max - data_min
-            padding = max(data_span * 0.25, abs(mean) * 0.1, 1.0)
-            minimum = data_min - padding
-            maximum = data_max + padding
-            if minimum == maximum:
-                minimum -= 1.0
-                maximum += 1.0
+            mean, minimum, maximum = bounds[feature]
             text_key = f"{feature}_text"
             slider_key = f"{feature}_slider"
             if text_key not in st.session_state:
@@ -310,7 +341,12 @@ def render_single(models, reference):
             if slider_key not in st.session_state:
                 st.session_state[slider_key] = min(max(mean, minimum), maximum)
             with column:
-                st.text_input(feature.replace("_", " ").title(), key=text_key)
+                st.text_input(
+                    feature.replace("_", " ").title(),
+                    key=text_key,
+                    on_change=sync_slider_from_text,
+                    args=(feature, bounds),
+                )
                 st.slider(
                     f"Adjust {feature.replace('_', ' ').title()}",
                     min_value=minimum,
@@ -318,29 +354,38 @@ def render_single(models, reference):
                     key=slider_key,
                     format="%.4f",
                     label_visibility="collapsed",
-                    on_change=lambda name=feature: st.session_state.__setitem__(
-                        f"{name}_text", f"{st.session_state[f'{name}_slider']:.4f}"
-                    ),
+                    on_change=sync_text_from_slider,
+                    args=(feature,),
                 )
                 try:
                     inputs[feature] = float(st.session_state[text_key])
                 except ValueError:
                     inputs[feature] = st.session_state[text_key]
-    run = st.button("Run machine diagnosis", type="primary", use_container_width=True)
+    run = st.button("Run machine diagnosis", type="primary", width="stretch")
     panel_end()
 
     if run:
+        input_frame = pd.DataFrame([inputs])
         try:
-            input_frame = pd.DataFrame([inputs])
-            display_single_result(predict(input_frame, models), input_frame)
+            result = predict(input_frame, models)
         except ValueError as error:
+            st.session_state.pop("single_result", None)
             st.error(str(error))
+        else:
+            st.session_state["single_result"] = {"result": result, "inputs": input_frame}
+            history_row = pd.concat([input_frame, result.reset_index(drop=True)], axis=1)
+            add_prediction_history("Single machine", "Manual sensor input", history_row)
+
+    saved = st.session_state.get("single_result")
+    if saved is not None:
+        readings_changed = saved["inputs"].iloc[0].to_dict() != inputs
+        display_single_result(saved["result"], saved["inputs"], reference, readings_changed)
 
 
 # ---------------------------------------------------------------------------
 # Batch scan
 # ---------------------------------------------------------------------------
-def display_batch_results(output, predictions, filename):
+def display_batch_results(output, predictions, filename, out_of_range_rows=0):
     flagged = int(predictions["maintenance_required"].sum())
     panel_start("Batch results", f"{filename} · {len(predictions):,} rows")
     first, second, third = st.columns(3)
@@ -351,7 +396,13 @@ def display_batch_results(output, predictions, filename):
     display_state_chart(state_counts)
     panel_end()
 
-    st.dataframe(output.head(300), use_container_width=True, hide_index=True)
+    if out_of_range_rows:
+        st.warning(
+            f"{out_of_range_rows:,} row(s) have readings outside the range seen in the training "
+            "data, so their predictions may be less reliable."
+        )
+
+    st.dataframe(output.head(300), width="stretch", hide_index=True)
     st.download_button(
         "Download scored CSV",
         output.to_csv(index=False),
@@ -361,13 +412,21 @@ def display_batch_results(output, predictions, filename):
     )
 
 
-def render_batch(models):
+def render_batch(models, reference):
     st.markdown('<div class="section-label">Batch intelligence</div>', unsafe_allow_html=True)
     st.subheader("Scan a complete dataset")
     st.caption("Upload a CSV. Extra columns are preserved; only the required sensor columns are sent to the models.")
 
     panel_start("Upload machine readings", "CSV with the 22 required sensor columns")
     uploaded = st.file_uploader("Upload machine readings", type="csv", label_visibility="collapsed")
+    if not reference.empty:
+        st.download_button(
+            "Download a sample CSV (20 rows)",
+            reference.head(20).to_csv(index=False),
+            "maintainx_sample.csv",
+            "text/csv",
+            help="Shows the column names and format the upload needs.",
+        )
     panel_end()
 
     if uploaded is None:
@@ -375,7 +434,10 @@ def render_batch(models):
         predictions = st.session_state.get("last_batch_predictions")
         filename = st.session_state.get("last_batch_filename", "previous batch")
         if output is not None and predictions is not None:
-            display_batch_results(output, predictions, filename)
+            display_batch_results(
+                output, predictions, filename,
+                st.session_state.get("last_batch_out_of_range", 0),
+            )
         return
     try:
         frame = pd.read_csv(uploaded)
@@ -411,21 +473,23 @@ def render_batch(models):
         return
 
     output = pd.concat([frame, predictions.add_prefix("pred_")], axis=1)
+    out_of_range_rows = int(out_of_range_mask(numeric_frame(frame), reference).any(axis=1).sum())
     st.session_state["last_batch_output"] = output
     st.session_state["last_batch_predictions"] = predictions
     st.session_state["last_batch_filename"] = uploaded.name
+    st.session_state["last_batch_out_of_range"] = out_of_range_rows
     batch_signature = hashlib.sha256(uploaded.getvalue()).hexdigest()
     if st.session_state.get("last_batch_history_signature") != batch_signature:
         add_prediction_history("Batch scan", uploaded.name, output)
         st.session_state["last_batch_history_signature"] = batch_signature
 
-    display_batch_results(output, predictions, uploaded.name)
+    display_batch_results(output, predictions, uploaded.name, out_of_range_rows)
 
 
 # ---------------------------------------------------------------------------
 # Dashboard (overview landing page, styled after the reference mockup)
 # ---------------------------------------------------------------------------
-def render_dashboard(models, reference):
+def render_dashboard():
     metrics, metadata = load_model_analysis()
 
     st.markdown('<div class="section-label">Model analysis</div>', unsafe_allow_html=True)
@@ -441,7 +505,10 @@ def render_dashboard(models, reference):
     maintenance.metric("Maintenance accuracy", f"{metrics['maintenance_required']['accuracy']:.1%}")
     maintenance.caption(f"Macro F1: {metrics['maintenance_required']['f1_macro']:.3f}")
     fault_state.metric("Fault-state accuracy", f"{metrics['fault_state']['accuracy']:.1%}")
-    fault_state.caption(f"Macro F1: {metrics['fault_state']['f1_macro']:.3f}")
+    fault_state.caption(
+        f"Macro F1: {metrics['fault_state']['f1_macro']:.3f} · Warning vs Critical, "
+        "for machines that need maintenance"
+    )
     panel_end()
 
     left, right = st.columns(2, gap="medium")
@@ -474,25 +541,34 @@ def render_dashboard(models, reference):
         panel_end()
 
     panel_start("Training coverage", "Dataset and target configuration")
-    train, test, features, equipment = st.columns(4)
-    train.metric("Training rows", f"{metadata.get('n_train_rows', 0):,}")
-    test.metric("Test rows", f"{metadata.get('n_test_rows', 0):,}")
+    rows, machines, features = st.columns(3)
+    rows.metric("Dataset rows", f"{metadata.get('n_rows', 0):,}")
+    machines.metric("Machines", f"{metadata.get('n_machines') or 0:,}")
     features.metric("Input features", f"{len(metadata.get('feature_cols', [])):,}")
-    equipment.metric("Test equipment", f"{metadata.get('n_test_equipment', 0):,}")
-    st.dataframe(
-        pd.DataFrame({
-            "Target": ["Maintenance", "Fault state", "Anomaly score", "Useful life"],
-            "Task": ["Classification", "Classification", "Regression", "Regression"],
-            "Classes": [
-                "2",
-                ", ".join(metadata.get("fault_state_classes", [])),
-                "Continuous score",
-                "Continuous hours",
-            ],
-        }),
-        use_container_width=True,
-        hide_index=True,
-    )
+
+    model_info = metadata.get("models", {})
+    if model_info:
+        names = {
+            "maintenance_required": "Maintenance",
+            "fault_state": "Fault state",
+            "anomaly_score": "Anomaly score",
+            "remaining_useful_life_h": "Useful life",
+        }
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "Target": names.get(target, target),
+                    "Task": info["task"],
+                    "Algorithm": info["algorithm"],
+                    "Classes": ", ".join(info["classes"]) if info.get("classes") else "Continuous value",
+                    "Training rows": f"{info['n_train_rows']:,}",
+                    "Test rows": f"{info['n_test_rows']:,}",
+                }
+                for target, info in model_info.items()
+            ]),
+            width="stretch",
+            hide_index=True,
+        )
     panel_end()
 
 
@@ -500,6 +576,7 @@ def render_dashboard(models, reference):
 # Analytics
 # ---------------------------------------------------------------------------
 def render_input_data_analysis(data, source_label):
+    """Row counts, a feature histogram, descriptive statistics and missing values."""
     panel_start("Input data analysis", source_label)
     numeric_data = data.select_dtypes(include="number")
     missing_data = data.isna().sum()
@@ -524,20 +601,19 @@ def render_input_data_analysis(data, source_label):
                 y=alt.Y("count():Q", title="Records"),
                 tooltip=[alt.Tooltip("count():Q", title="Records")],
             )
-            st.altair_chart(distribution, use_container_width=True)
+            st.altair_chart(distribution, width="stretch")
         with right:
             st.markdown("**Descriptive statistics**")
             summary = numeric_data.describe().T.reset_index().rename(columns={"index": "Feature"})
             summary = summary[["Feature", "count", "mean", "std", "min", "50%", "max"]]
             summary.columns = ["Feature", "Count", "Mean", "Std", "Min", "Median", "Max"]
-            st.dataframe(summary.round(3), use_container_width=True, hide_index=True)
+            st.dataframe(summary.round(3), width="stretch", hide_index=True)
 
     if not missing_data.empty:
         st.markdown("**Missing values by field**")
         st.bar_chart(missing_data)
     else:
         st.success("This dataset contains no missing values.")
-    st.dataframe(data.head(100), use_container_width=True, hide_index=True)
     panel_end()
 
 
@@ -552,7 +628,7 @@ def render_analytics(models, reference):
 
     if predictions is None or output is None:
         if reference.empty:
-            render_input_data_analysis(reference, "Main dataset analysis")
+            st.warning("The main dataset file was not found. Upload a CSV in Batch Scan to see analytics.")
             return
         output = reference.copy()
         predictions = predict(reference, models)
@@ -595,7 +671,7 @@ def render_analytics(models, reference):
             ),
             tooltip=["Outcome:N", "Machines:Q"],
         )
-        st.altair_chart(maintenance_chart, use_container_width=True)
+        st.altair_chart(maintenance_chart, width="stretch")
         panel_end()
 
     left, right = st.columns(2, gap="medium")
@@ -607,7 +683,7 @@ def render_analytics(models, reference):
             y=alt.Y("count():Q", title="Machines"),
             tooltip=[alt.Tooltip("count():Q", title="Machines")],
         )
-        st.altair_chart(anomaly_chart, use_container_width=True)
+        st.altair_chart(anomaly_chart, width="stretch")
         panel_end()
 
     with right:
@@ -618,7 +694,7 @@ def render_analytics(models, reference):
             y=alt.Y("count():Q", title="Machines"),
             tooltip=[alt.Tooltip("count():Q", title="Machines")],
         )
-        st.altair_chart(rul_chart, use_container_width=True)
+        st.altair_chart(rul_chart, width="stretch")
         panel_end()
 
     panel_start("Average sensor profile by state", "Compare selected sensor averages across the fleet")
@@ -650,54 +726,16 @@ def render_analytics(models, reference):
                 xOffset=alt.XOffset("fault_state:N", sort=STATE_ORDER),
                 tooltip=["fault_state:N", "Sensor:N", alt.Tooltip("Average:Q", format=".2f")],
             )
-            st.altair_chart(profile_chart, use_container_width=True)
+            st.altair_chart(profile_chart, width="stretch")
     panel_end()
 
     panel_start("Data preview", "First 100 records")
-    st.dataframe(output.head(100), use_container_width=True, hide_index=True)
+    st.dataframe(output.head(100), width="stretch", hide_index=True)
     panel_end()
 
-    panel_start("Input data analysis", f"Descriptive analysis of the {filename}")
-    numeric_batch = output.select_dtypes(include="number").drop(
-        columns=[column for column in output.columns if column.startswith("pred_")],
-        errors="ignore",
-    )
-    missing_data = output.isna().sum()
-    missing_data = missing_data[missing_data > 0].sort_values(ascending=False)
-    data_cards = st.columns(4)
-    data_cards[0].metric("Rows", f"{len(output):,}")
-    data_cards[1].metric("Columns", f"{len(output.columns):,}")
-    data_cards[2].metric("Numeric fields", f"{len(numeric_batch.columns):,}")
-    data_cards[3].metric("Missing values", f"{int(output.isna().sum().sum()):,}")
+    input_columns = [column for column in output.columns if not column.startswith("pred_")]
+    render_input_data_analysis(output[input_columns], f"Descriptive analysis of the {filename}")
 
-    if not numeric_batch.empty:
-        left, right = st.columns(2, gap="medium")
-        with left:
-            st.markdown("**Feature distribution**")
-            selected_feature = st.selectbox(
-                "Choose a numeric field",
-                list(numeric_batch.columns),
-                key="data_analysis_feature",
-            )
-            distribution = alt.Chart(numeric_batch[[selected_feature]]).mark_bar().encode(
-                x=alt.X(f"{selected_feature}:Q", bin=alt.Bin(maxbins=18), title=selected_feature),
-                y=alt.Y("count():Q", title="Records"),
-                tooltip=[alt.Tooltip("count():Q", title="Records")],
-            )
-            st.altair_chart(distribution, use_container_width=True)
-        with right:
-            st.markdown("**Descriptive statistics**")
-            summary = numeric_batch.describe().T.reset_index().rename(columns={"index": "Feature"})
-            summary = summary[["Feature", "count", "mean", "std", "min", "50%", "max"]]
-            summary.columns = ["Feature", "Count", "Mean", "Std", "Min", "Median", "Max"]
-            st.dataframe(summary.round(3), use_container_width=True, hide_index=True)
-
-    if not missing_data.empty:
-        st.markdown("**Missing values by field**")
-        st.bar_chart(missing_data)
-    else:
-        st.success("The uploaded input data contains no missing values.")
-    panel_end()
 
 # ---------------------------------------------------------------------------
 # Reports
@@ -720,7 +758,7 @@ def render_reports():
             }
             for entry in history
         ])
-        st.dataframe(history_table, use_container_width=True, hide_index=True)
+        st.dataframe(history_table, width="stretch", hide_index=True)
         all_runs = pd.concat(
             [
                 entry["data"].assign(
@@ -749,7 +787,7 @@ def render_reports():
             ),
         )
         selected_entry = history[selected_run]
-        st.dataframe(selected_entry["data"], use_container_width=True, hide_index=True)
+        st.dataframe(selected_entry["data"], width="stretch", hide_index=True)
         st.download_button(
             "Download selected run",
             selected_entry["data"].to_csv(index=False),
@@ -760,9 +798,9 @@ def render_reports():
         st.caption("No predictions have been completed yet.")
     panel_end()
 
-    logo_path = EXACT_LOGO_PATH if EXACT_LOGO_PATH.exists() else LOGO_PATH
-    if logo_path.exists():
-        st.image(str(logo_path), width=180)
+    if LOGO_PATH.exists():
+        st.image(str(LOGO_PATH), width=180)
+
 
 # ---------------------------------------------------------------------------
 # App shell
@@ -775,9 +813,8 @@ def main():
     labels = [label for _, label in NAV_ITEMS]
     choice = st.sidebar.radio("Workspace", labels, label_visibility="collapsed")
     page = dict((label, key) for key, label in NAV_ITEMS)[choice]
-    logo_path = EXACT_LOGO_PATH if EXACT_LOGO_PATH.exists() else LOGO_PATH
-    if logo_path.exists():
-        st.sidebar.image(str(logo_path), width=140)
+    if LOGO_PATH.exists():
+        st.sidebar.image(str(LOGO_PATH), width=140)
 
     st.markdown('<div class="brand-mark">Industrial intelligence / predictive maintenance</div>', unsafe_allow_html=True)
     st.title("MaintainX")
@@ -793,11 +830,11 @@ def main():
             st.stop()
 
     if page == "dashboard":
-        render_dashboard(models, reference)
+        render_dashboard()
     elif page == "single":
         render_single(models, reference)
     elif page == "batch":
-        render_batch(models)
+        render_batch(models, reference)
     elif page == "analytics":
         render_analytics(models, reference)
     elif page == "reports":
