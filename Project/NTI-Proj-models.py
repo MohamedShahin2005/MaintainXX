@@ -1,99 +1,53 @@
+"""Train the four MaintainX models.
+
+Run it from any folder:   python NTI-Proj-models.py
+
+It reads the dataset that sits next to this file and writes, also next to it:
+  * the four model files (*.pkl) that app.py loads
+  * metrics.json   - test-set scores shown on the dashboard
+  * metadata.json  - dataset / model description shown on the dashboard
+"""
+import json
+
 import joblib
+import pandas as pd
 from imblearn.over_sampling import SMOTE
 from imblearn.pipeline import Pipeline as ImbPipeline
-import pandas as pd
-
 from sklearn.compose import ColumnTransformer
-
-from sklearn.preprocessing import StandardScaler, OneHotEncoder, OrdinalEncoder, LabelEncoder
-from sklearn.metrics import (
-    accuracy_score,
-    f1_score,
-    mean_absolute_error,
-    r2_score
-)
-
-from sklearn.metrics import (accuracy_score, precision_score, recall_score, f1_score,
-                              confusion_matrix, classification_report)
-from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, r2_score
+from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.linear_model import LogisticRegression
-
-from sklearn.model_selection import train_test_split, GridSearchCV, StratifiedKFold
-
-from sklearn.ensemble import ( RandomForestClassifier, ExtraTreesClassifier,GradientBoostingClassifier,AdaBoostClassifier)
-from sklearn.metrics import ( accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, classification_report, confusion_matrix, ConfusionMatrixDisplay
-)
+from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
 
-req_cols = ['ambient_temperature_c', 'ambient_humidity_pct',
-       'dsc_heat_flow_mw', 'sample_temperature_c', 'reference_temperature_c',
-       'thermal_gradient_c', 'heating_rate_c_min', 'cooling_rate_c_min',
-       'infrared_mean_temp_c', 'infrared_max_temp_c',
-       'thermal_hotspot_area_pct', 'phase_transition_onset_c',
-       'phase_transition_peak_c', 'transition_enthalpy_j_g',
-       'heat_dissipation_rate_w', 'sensor_voltage_v', 'sensor_current_ma',
-       'vibration_level_mm_s', 'mqtt_latency_ms', 'packet_loss_pct',
-       'edge_cpu_usage_pct', 'rolling_noise_index']
+from common import (
+    BASE_DIR, DATA_PATH, FEATURE_COLUMNS, METADATA_PATH, METRICS_PATH,
+    MODEL_FILES, TARGET_COLUMNS, cleaning,
+)
+
+RANDOM_STATE = 42
+TEST_SIZE = 0.2
+
 
 def load_data():
-    df = pd.read_csv("C:\\Users\\HPP\\Documents\\NTI\\industrial_calorimetric_predictive_maintenance_dataset.csv")
-    return df
+    return pd.read_csv(DATA_PATH)
+
 
 def validate_data(df):
-    missing = []
-    for col in req_cols:
-        if col not in df.columns:
-            missing.append(col)
+    missing = [col for col in FEATURE_COLUMNS + TARGET_COLUMNS if col not in df.columns]
     if missing:
-        print("The data set is missing these req col: ")
-        for col in missing:
-            print(col)
-        return "invalid"
+        raise ValueError("The dataset is missing these required columns: " + ", ".join(missing))
     print("Dataset validation: OK")
-    return "valid"
 
-def Exploring(df):
-    print(df.info())
-    print(df.columns)
-    print(df.describe())
-    for col in df.select_dtypes(include=['object']).columns:
-        print(col)
-        print(df[col].value_counts())
-        print('-'*40  )
-
-def cleaning(df):
-    df = df.drop_duplicates()
-    for col in df.columns:
-        if df[col].isnull().sum() == 0:
-            continue
-        if df[col].dtype == 'object':
-            df[col] = df[col].fillna(df[col].mode()[0])
-        else:
-            df[col] = df[col].fillna(df[col].median())
-    return df   
-
-def drop_cols(df, keep_cols=None):
-    if keep_cols is None:
-        keep_cols = set(req_cols) | {
-            'anomaly_score', 'fault_state', 'maintenance_required',
-            'remaining_useful_life_h'}
-    cols_to_drop = [c for c in df.columns if c not in keep_cols]
-    return df.drop(columns=cols_to_drop)
-
-def split(x,y):
-    x_train, x_test, y_train, y_test = train_test_split(
-    x, y, test_size=0.2, random_state=42)
-    return x_train, x_test, y_train, y_test
 
 def remove_majority_outliers(x, y):
+    """Remove unusual rows (IQR rule) from the most common class only."""
     majority_label = y.value_counts().idxmax()
     majority_rows = y == majority_label
-    numeric_columns = x.select_dtypes(include=['number']).columns
     majority_outliers = pd.Series(False, index=x.index)
 
-    for column in numeric_columns:
+    for column in x.columns:
         values = x.loc[majority_rows, column]
         first_quartile = values.quantile(0.25)
         third_quartile = values.quantile(0.75)
@@ -106,159 +60,145 @@ def remove_majority_outliers(x, y):
             (x[column] < lower_bound) | (x[column] > upper_bound)
         )
 
+    print(f"Removed {int(majority_outliers.sum())} outlier(s) from majority class {majority_label}")
     keep_rows = ~majority_outliers
-    removed_count = int(majority_outliers.sum())
-    print(f"Removed {removed_count} outlier(s) from majority class {majority_label}")
     return x.loc[keep_rows], y.loc[keep_rows]
-    
-def evaluate_model(name, y_true, y_pred):
+
+
+def preprocess():
+    return ColumnTransformer([("scaler", StandardScaler(), FEATURE_COLUMNS)])
+
+
+def classification_scores(y_true, y_pred):
     return {
-        'Model': name,
-        'Accuracy': accuracy_score(y_true, y_pred),
-        'Precision (macro)': precision_score(y_true, y_pred, average='macro'),
-        'Recall (macro)': recall_score(y_true, y_pred, average='macro'),
-        'F1-score (macro)': f1_score(y_true, y_pred, average='macro')
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+        "f1_macro": float(f1_score(y_true, y_pred, average="macro")),
     }
-def preprocess(x):
-    num_cols = x.select_dtypes(include=['number']).columns.tolist()
-    return ColumnTransformer([
-        ('scaler', StandardScaler(), num_cols),
-    ])
 
-def evaluate_numeric(name, y_true, y_pred):
+
+def regression_scores(y_true, y_pred):
     return {
-            'Model': name,
-            'MAE': mean_absolute_error(y_true, y_pred),
-            'R2': r2_score(y_true, y_pred),
-        }
-    
+        "mae": float(mean_absolute_error(y_true, y_pred)),
+        "r2": float(r2_score(y_true, y_pred)),
+    }
+
+
 def maintenance_model(df):
-    x = df.drop([
-        'maintenance_required',
-        'remaining_useful_life_h',
-        'anomaly_score',
-        'fault_state'
-    ], axis=1)
-
-    y = df['maintenance_required']
-    x, y = remove_majority_outliers(x, y)
-
+    """Does this machine need maintenance? (XGBoost + SMOTE)"""
+    x, y = df[FEATURE_COLUMNS], df["maintenance_required"]
     x_train, x_test, y_train, y_test = train_test_split(
-        x, y, test_size=0.2, random_state=42, stratify=y
+        x, y, test_size=TEST_SIZE, random_state=RANDOM_STATE, stratify=y
     )
 
-    preprocessor = preprocess(x)
-
-    xgb_pipeline = ImbPipeline([
-        ('preprocessor', preprocessor),
-        ('smote', SMOTE(random_state=42)),
-        ('model', XGBClassifier(
+    pipeline = ImbPipeline([
+        ("preprocessor", preprocess()),
+        ("smote", SMOTE(random_state=RANDOM_STATE)),
+        ("model", XGBClassifier(
             n_estimators=80,
             max_depth=3,
             learning_rate=0.05,
             subsample=0.8,
             reg_alpha=0.5,
-            random_state=42,
-            eval_metric='logloss'
-        ))
+            random_state=RANDOM_STATE,
+            eval_metric="logloss",
+        )),
     ])
 
-    xgb_pipeline.fit(x_train, y_train)
+    # Outliers are removed from the training part only, so the test set stays realistic.
+    x_train_clean, y_train_clean = remove_majority_outliers(x_train, y_train)
+    pipeline.fit(x_train_clean, y_train_clean)
+    scores = classification_scores(y_test, pipeline.predict(x_test))
 
-    y_pred_train = xgb_pipeline.predict(x_train)
-    y_pred_test = xgb_pipeline.predict(x_test)
-
-    print(evaluate_model(
-        'XGBoost',
-        y_test,
-        y_pred_test
-    ))
-
-
-    xgb_pipeline.fit(x, y)
-    joblib.dump(xgb_pipeline, "maintenance_model.pkl")   
-
-def anomaly_model(df):
-    x = df.drop(['maintenance_required', 'remaining_useful_life_h','anomaly_score', 'fault_state'], axis=1)
-    anomaly_score = df['anomaly_score']
-    x_train, x_test, anomaly_score_train, anomaly_score_test = split(x,anomaly_score)
-    
-    pipeline = Pipeline([
-            ('preprocessor', preprocess(x)),
-            ('model', LinearRegression())
-            ])
-    
-    pipeline.fit(x_train,anomaly_score_train)
-    anomaly_score_train_pred = pipeline.predict(x_train)
-    anomaly_score_pred = pipeline.predict(x_test)
-    print(evaluate_numeric("Linear regression Train",anomaly_score_train, anomaly_score_train_pred))
-    print(evaluate_numeric("Linear regression Test",anomaly_score_test, anomaly_score_pred))
-
-    pipeline.fit(x, anomaly_score)
-    joblib.dump(pipeline, "anomaly_model.pkl")
-
+    # The saved model is refitted on all the data.
+    x_all, y_all = remove_majority_outliers(x, y)
+    pipeline.fit(x_all, y_all)
+    return pipeline, scores, (len(x_train_clean), len(x_test))
 
 
 def fault_state_model(df):
-    od = OrdinalEncoder(categories=[['Warning', 'Critical']])
-    df = df[df['maintenance_required'] == 1]
-    df['fault_state'] = od.fit_transform(df[['fault_state']])
-    x = df.drop(['maintenance_required', 'remaining_useful_life_h','anomaly_score', 'fault_state'], axis=1)
-    fault_state = df['fault_state']
-    x_train, x_test, y_train, y_test = split(x,fault_state)
-    preprocessor = preprocess(x)
+    """For machines that need maintenance: Warning (0) or Critical (1)? (Logistic regression)"""
+    flagged = df[df["maintenance_required"] == 1]
+    x = flagged[FEATURE_COLUMNS]
+    y = (flagged["fault_state"] == "Critical").astype(int)
+    x_train, x_test, y_train, y_test = train_test_split(
+        x, y, test_size=TEST_SIZE, random_state=RANDOM_STATE, stratify=y
+    )
 
     pipeline = Pipeline([
-        ('preprocessor', preprocessor),
-        ('model', LogisticRegression(C=10, max_iter=10000, random_state=42))
+        ("preprocessor", preprocess()),
+        ("model", LogisticRegression(C=10, max_iter=10000, random_state=RANDOM_STATE)),
     ])
-
     pipeline.fit(x_train, y_train)
-    y_pred_log = pipeline.predict(x_test)
-    y_pred_train_log = pipeline.predict(x_train)
-    print(evaluate_model('Logistic Regression', y_test, y_pred_log))
-    print(evaluate_model('Logistic Regression Train', y_train, y_pred_train_log))
+    scores = classification_scores(y_test, pipeline.predict(x_test))
 
-    pipeline.fit(x, fault_state)
-    joblib.dump(pipeline, "fault_state_model.pkl")
+    pipeline.fit(x, y)
+    return pipeline, scores, (len(x_train), len(x_test))
 
-    
-def RUL_model(df):
-    x = df.drop(['maintenance_required', 'remaining_useful_life_h','anomaly_score', 'fault_state'], axis=1)
-    remaining_useful_life_h = df['remaining_useful_life_h']
-    x_train, x_test, y_train, y_test = split(x,remaining_useful_life_h)
-    preprocessor = preprocess(x)
+
+def regression_model(df, target):
+    """Linear regression for a numeric target (anomaly score or remaining useful life)."""
+    x, y = df[FEATURE_COLUMNS], df[target]
+    x_train, x_test, y_train, y_test = train_test_split(
+        x, y, test_size=TEST_SIZE, random_state=RANDOM_STATE
+    )
 
     pipeline = Pipeline([
-            ("preprocessor", preprocessor),
-            ('model', LinearRegression())
-        ])
-    
+        ("preprocessor", preprocess()),
+        ("model", LinearRegression()),
+    ])
     pipeline.fit(x_train, y_train)
-    RUL_pred = pipeline.predict(x_test)
-    RUL_train_pred = pipeline.predict(x_train)
+    scores = regression_scores(y_test, pipeline.predict(x_test))
 
-    print(evaluate_numeric("Linear regression train", y_train, RUL_train_pred))
-    print(evaluate_numeric("Linear regression test", y_test, RUL_pred))
-
-    pipeline.fit(x, remaining_useful_life_h)
-    joblib.dump(pipeline, "remaining_useful_life_h.pkl")
+    pipeline.fit(x, y)
+    return pipeline, scores, (len(x_train), len(x_test))
 
 
 def main():
     df = load_data()
-    assert validate_data(df) == "valid"
+    validate_data(df)
+    n_machines = int(df["equipment_id"].nunique()) if "equipment_id" in df.columns else None
+    df = cleaning(df)[FEATURE_COLUMNS + TARGET_COLUMNS]
 
-    df = cleaning(df)
-    df = drop_cols(df)
-    print("anomaly: ")
-    anomaly_model(df)
-    print("fault state: ")
-    fault_state_model(df)
-    print("maintenance: ")
-    maintenance_model(df)
-    print("rul: ")
-    RUL_model(df)
+    # model key, target name, task, algorithm, classes, training function
+    jobs = [
+        ("maintenance", "maintenance_required", "Classification", "XGBoost + SMOTE",
+         ["Not required", "Required"], lambda: maintenance_model(df)),
+        ("fault_state", "fault_state", "Classification", "Logistic regression",
+         ["Warning", "Critical"], lambda: fault_state_model(df)),
+        ("anomaly", "anomaly_score", "Regression", "Linear regression",
+         None, lambda: regression_model(df, "anomaly_score")),
+        ("rul", "remaining_useful_life_h", "Regression", "Linear regression",
+         None, lambda: regression_model(df, "remaining_useful_life_h")),
+    ]
+
+    metrics, model_info = {}, {}
+    for key, target, task, algorithm, classes, train in jobs:
+        print(f"\n--- {target} ---")
+        model, scores, (n_train, n_test) = train()
+        print({name: round(value, 4) for name, value in scores.items()})
+        joblib.dump(model, BASE_DIR / MODEL_FILES[key])
+        metrics[target] = scores
+        model_info[target] = {
+            "task": task,
+            "algorithm": algorithm,
+            "classes": classes,
+            "n_train_rows": n_train,
+            "n_test_rows": n_test,
+        }
+
+    metadata = {
+        "random_state": RANDOM_STATE,
+        "n_rows": len(df),
+        "n_machines": n_machines,
+        "feature_cols": FEATURE_COLUMNS,
+        "target_cols": TARGET_COLUMNS,
+        "fault_state_classes": ["Warning", "Critical"],
+        "models": model_info,
+    }
+    METRICS_PATH.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    METADATA_PATH.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    print("\nSaved 4 models, metrics.json and metadata.json to", BASE_DIR)
+
 
 if __name__ == "__main__":
     main()
