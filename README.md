@@ -52,7 +52,7 @@ To train everything again (this also rewrites `metrics.json` and `metadata.json`
 
 ```bash
 cd Project
-python NTI-Proj-models.py
+python train_models.py
 ```
 
 ## Project structure
@@ -62,7 +62,7 @@ MaintainX/
 ├── README.md
 └── Project/
     ├── app.py                  Streamlit app (all five pages)
-    ├── NTI-Proj-models.py      Trains and saves the four models
+    ├── train_models.py         Trains and saves the four models
     ├── common.py               Column names, file paths and data cleaning shared by both
     ├── requirements.txt
     ├── industrial_calorimetric_predictive_maintenance_dataset.csv   5,000 readings from 30 machines
