@@ -1,6 +1,6 @@
 """Train the four MaintainX models.
 
-Run it from any folder:   python NTI-Proj-models.py
+Run it from any folder:   python train_models.py
 
 It reads the dataset that sits next to this file and writes, also next to it:
   * the four model files (*.pkl) that app.py loads
