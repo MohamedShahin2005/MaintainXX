@@ -72,7 +72,16 @@ st.markdown(
         border:1px solid var(--line); border-radius:12px; padding:1rem 1.1rem;
     }
     [data-testid="stMetricLabel"] { color:var(--faint) !important; font-size:.72rem; text-transform:uppercase; letter-spacing:.1em; }
-    [data-testid="stMetricValue"] { font-family:'Barlow Condensed', sans-serif; font-size:1.9rem !important; }
+    [data-testid="stMetricValue"] { font-family:'Barlow Condensed', sans-serif; font-size:1.5rem !important; line-height:1.15; }
+    [data-testid="stMetricValue"], [data-testid="stMetricValue"] * { white-space:normal !important; overflow:visible !important; text-overflow:clip !important; }
+
+    /* Message boxes: dark background with light text, tinted by type */
+    [data-testid="stAlertContainer"] { background:rgba(255,255,255,.05) !important; border:1px solid var(--line); border-radius:10px; }
+    [data-testid="stAlertContainer"] p { color:var(--ink) !important; }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) { background:rgba(61,220,151,.12) !important; border-color:rgba(61,220,151,.4); }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) { background:rgba(255,182,72,.12) !important; border-color:rgba(255,182,72,.4); }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) { background:rgba(255,93,108,.12) !important; border-color:rgba(255,93,108,.4); }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) { background:rgba(47,155,255,.12) !important; border-color:rgba(47,155,255,.4); }
 
     .panel {
         background:linear-gradient(180deg, rgba(20,33,53,.85), rgba(11,19,32,.9));
@@ -514,17 +523,23 @@ def render_dashboard():
     left, right = st.columns(2, gap="medium")
     with left:
         panel_start("Model comparison", "Accuracy and macro F1")
-        comparison = pd.DataFrame({
-            "Accuracy": {
-                "Maintenance": metrics["maintenance_required"]["accuracy"],
-                "Fault state": metrics["fault_state"]["accuracy"],
-            },
-            "Macro F1": {
-                "Maintenance": metrics["maintenance_required"]["f1_macro"],
-                "Fault state": metrics["fault_state"]["f1_macro"],
-            },
-        })
-        st.bar_chart(comparison)
+        comparison = pd.DataFrame([
+            {"Model": model, "Metric": metric, "Score": metrics[key][field]}
+            for model, key in [("Maintenance", "maintenance_required"), ("Fault state", "fault_state")]
+            for metric, field in [("Accuracy", "accuracy"), ("Macro F1", "f1_macro")]
+        ])
+        # Side-by-side bars on a 0 to 1 scale (stacking them would add the two scores together).
+        chart = alt.Chart(comparison).mark_bar().encode(
+            x=alt.X("Model:N", title=None, axis=alt.Axis(labelAngle=0)),
+            xOffset="Metric:N",
+            y=alt.Y("Score:Q", title="Score", scale=alt.Scale(domain=[0, 1])),
+            color=alt.Color(
+                "Metric:N",
+                scale=alt.Scale(domain=["Accuracy", "Macro F1"], range=["#7fc6ff", "#0a6bd1"]),
+            ),
+            tooltip=["Model", "Metric", alt.Tooltip("Score:Q", format=".1%")],
+        )
+        st.altair_chart(chart, width="stretch")
         panel_end()
 
     with right:
