@@ -25,6 +25,7 @@ NAV_ITEMS = [
     ("batch", "Batch Scan"),
     ("analytics", "Analytics"),
     ("reports", "Reports"),
+    ("about", "About"),
 ]
 
 st.set_page_config(
@@ -805,6 +806,18 @@ def render_reports():
 # ---------------------------------------------------------------------------
 # App shell
 # ---------------------------------------------------------------------------
+def render_about():
+    st.markdown('<div class="section-label">About</div>', unsafe_allow_html=True)
+    st.subheader("Value, alternatives and limitations")
+    about_path = BASE_DIR / "market_readiness.md"
+    if not about_path.exists():
+        st.warning("The file market_readiness.md was not found in the project folder.")
+        return
+    panel_start("Why MaintainX", "Value, comparison with existing tools, business idea and limitations")
+    st.markdown(about_path.read_text(encoding="utf-8"))
+    panel_end()
+
+
 def main():
     st.sidebar.markdown('<div class="sidebar-title">MaintainX</div>', unsafe_allow_html=True)
     st.sidebar.markdown('<div class="sidebar-sub">Machine intelligence, made readable.</div>', unsafe_allow_html=True)
@@ -839,5 +852,9 @@ def main():
         render_analytics(models, reference)
     elif page == "reports":
         render_reports()
+    elif page == "about":
+        render_about()
+
+
 if __name__ == "__main__":
     main()

@@ -23,6 +23,7 @@ It is a university project built with Python, scikit-learn, XGBoost and Streamli
 | **Batch Scan** | Upload a CSV of many machines, get every prediction, and download the scored file. A sample CSV is available to see the required format. |
 | **Analytics** | Charts of fault states, anomaly scores, remaining useful life and average sensor values per state, for the main dataset or the last uploaded batch. |
 | **Reports** | History of every prediction made in the current session, downloadable as CSV. |
+| **About** | Value proposition, comparison with existing tools, a business and sustainability idea, and the project's limitations. The same text is in [`Project/market_readiness.md`](Project/market_readiness.md). |
 
 ## How to run
 
@@ -36,6 +37,10 @@ streamlit run app.py
 
 The exact `scikit-learn`, `xgboost` and `imbalanced-learn` versions in `requirements.txt` matter:
 the saved `.pkl` models were trained with them.
+
+## Data
+
+The dataset (5,000 sensor readings from 30 machines, one reading every 5 minutes over 17 days) comes from Kaggle. It looks simulated rather than recorded from real machines, so see the limitations in the About page before relying on the results.
 
 ## Models
 
