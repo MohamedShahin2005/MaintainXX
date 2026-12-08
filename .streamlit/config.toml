@@ -1,0 +1,7 @@
+# The app is designed for a dark look, so tell Streamlit to use its dark theme.
+[theme]
+base = "dark"
+primaryColor = "#2f9bff"
+backgroundColor = "#0a111d"
+secondaryBackgroundColor = "#111b2b"
+textColor = "#e9f2ff"
