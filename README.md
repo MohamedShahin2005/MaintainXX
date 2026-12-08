@@ -24,6 +24,27 @@ It is a university project built with Python, scikit-learn, XGBoost and Streamli
 | **Analytics** | Charts of fault states, anomaly scores, remaining useful life and average sensor values per state, for the main dataset or the last uploaded batch. |
 | **Reports** | History of every prediction made in the current session, downloadable as CSV. |
 
+## Market readiness
+
+### Value proposition
+
+MaintainX turns 22 sensor readings into one clear answer: does this machine need maintenance, how urgent is it, and how many hours of useful life are left? It is free, runs in a web browser, and needs no technical knowledge.
+
+### Comparison with existing tools
+
+| Tool | What it does | Price |
+|---|---|---|
+| **MaintainX (this project)** | Predicts maintenance need, fault state and useful life from sensor readings | Free |
+| Siemens Senseye PdM | Real-time predictive maintenance for large companies | From $7.50 per month |
+| IBM Maximo Application Suite | Full asset management platform | From $3,150 per month |
+
+Those tools connect to live equipment and send alerts. MaintainX is simpler: a free starting point for labs, students and small plants. (Prices are from [Capterra](https://www.capterra.com), December 2026, and may change.)
+
+### Business and sustainability idea
+
+- **Business:** keep the app free for universities and labs, and offer a paid plan for factories with live sensors, alerts and saved history.
+- **Sustainability:** finding faults early means fewer sudden breakdowns, less wasted material and energy, and longer equipment life.
+
 ## How to run
 
 You need Python 3.11 or newer (tested with Python 3.13).
