@@ -20,6 +20,8 @@ It is a university project built with Python, scikit-learn, XGBoost and Streamli
 
 [▶️ Watch Demo](https://drive.google.com/file/d/1_DdkcOXdrb7BloZUAuxFJTiETRTyAccF/view)
 
+[🚀 Live App](https://maintainx.streamlit.app/)
+
 ---
 
 ## Features
