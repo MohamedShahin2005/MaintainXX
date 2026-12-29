@@ -14,6 +14,14 @@
 
 It is a university project built with Python, scikit-learn, XGBoost and Streamlit.
 
+---
+
+## 🎥 Demo
+
+[▶️ Watch Demo](https://drive.google.com/file/d/1_DdkcOXdrb7BloZUAuxFJTiETRTyAccF/view)
+
+---
+
 ## Features
 
 | Page | What it does |
